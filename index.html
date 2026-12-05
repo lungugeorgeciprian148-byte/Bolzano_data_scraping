@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Monitor delle mozioni – Consiglio comunale di Bolzano</title>
+<style>
+  :root { --bg:#fafaf8; --card:#fff; --text:#1c1c1a; --muted:#6b6b66; --line:#e3e2dc; --accent:#9b1c1c;
+          --ok:#1d6b3a; --ko:#9b1c1c; --pending:#8a6100; --grey:#5b5b56; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif; background:var(--bg); color:var(--text); }
+  header, main, footer { max-width:1100px; margin:0 auto; padding:0 20px; }
+  header { padding-top:32px; }
+  h1 { font-size:1.7rem; margin:0 0 6px; }
+  .sub { color:var(--muted); margin:0 0 20px; }
+  .filters { display:grid; grid-template-columns:2fr 1fr 1fr 1.5fr; gap:10px; margin-bottom:12px; }
+  @media (max-width:760px) { .filters { grid-template-columns:1fr 1fr; } .filters input { grid-column:1/-1; } }
+  input, select { width:100%; padding:9px 10px; border:1px solid var(--line); border-radius:8px; background:var(--card); font:inherit; color:inherit; }
+  .count { color:var(--muted); font-size:.9rem; margin:6px 0 12px; }
+  .list { display:flex; flex-direction:column; gap:10px; }
+  .item { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; }
+  .top { display:flex; flex-wrap:wrap; gap:8px 12px; align-items:center; margin-bottom:4px; font-size:.9rem; color:var(--muted); }
+  .code { font-weight:600; color:var(--text); }
+  .badge { padding:2px 9px; border-radius:99px; font-size:.8rem; font-weight:600; color:#fff; }
+  .Approvata { background:var(--ok); } .Respinta { background:var(--ko); }
+  .Ritirata { background:var(--grey); } .In-corso { background:var(--pending); }
+  .Non-disponibile { background:#b9b8b0; }
+  .title { font-size:1.02rem; margin:2px 0 6px; }
+  .meta { font-size:.9rem; color:var(--muted); }
+  .links a { margin-right:12px; color:var(--accent); font-size:.9rem; }
+  details { margin-top:8px; font-size:.9rem; }
+  summary { cursor:pointer; color:var(--accent); }
+  ol.fasi { margin:6px 0 0; padding-left:20px; color:var(--muted); }
+  .empty, .error { padding:24px; text-align:center; color:var(--muted); background:var(--card); border:1px dashed var(--line); border-radius:10px; }
+  footer { padding:28px 20px 40px; color:var(--muted); font-size:.85rem; }
+  footer a { color:var(--accent); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Monitor delle mozioni</h1>
+  <p class="sub">Consiglio comunale di Bolzano – stato delle mozioni presentate dai consiglieri</p>
+  <div class="filters">
+    <input id="cerca" type="search" placeholder="Cerca per parola, proponente, numero…" aria-label="Cerca">
+    <select id="f-esito" aria-label="Esito"><option value="">Tutti gli esiti</option></select>
+    <select id="f-anno" aria-label="Anno"><option value="">Tutti gli anni</option></select>
+    <select id="f-prop" aria-label="Proponente"><option value="">Tutti i proponenti</option></select>
+  </div>
+  <div class="count" id="conteggio"></div>
+</header>
+
+<main>
+  <div class="list" id="lista"><div class="empty">Caricamento…</div></div>
+</main>
+
+<footer>
+  <p id="aggiornamento"></p>
+  <p>Progetto civico non ufficiale. Fonte dei dati: <a href="https://www.comune.bolzano.bz.it/Amministrazione/Documenti-e-dati/Attivita-Consiglio-Comunale" rel="noopener">Comune di Bolzano – Attività del Consiglio comunale</a>,
+  licenza <a href="https://creativecommons.org/licenses/by/4.0/deed.it" rel="noopener">CC BY 4.0</a>.
+  Lo stato dell'iter proviene dal documento "Riepilogo situazione mozioni" del Comune, che può essere aggiornato con ritardo: per l'informazione ufficiale fa fede il sito del Comune.</p>
+</footer>
+
+<script>
+"use strict";
+let tutte = [];
+
+const $ = id => document.getElementById(id);
+const norm = s => (s || "").toString().toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
+const classeEsito = e => (e || "Non disponibile").replace(/\s+/g, "-");
+const urlSicuro = u => (typeof u === "string" && u.startsWith("https://")) ? u : null;
+const dataIt = iso => iso ? iso.split("-").reverse().join("/") : "";
+
+function elemento(tag, testo, classe) {
+  const el = document.createElement(tag);
+  if (testo !== undefined) el.textContent = testo;     // textContent: niente HTML iniettato dai dati
+  if (classe) el.className = classe;
+  return el;
+}
+
+function riempiSelect(select, valori) {
+  [...new Set(valori.filter(Boolean))].sort((a, b) => String(a).localeCompare(String(b), "it")).forEach(v => {
+    const o = elemento("option", String(v)); o.value = v; select.appendChild(o);
+  });
+}
+
+function nomeProponente(m) { return m.proponente || m.primo_firmatario || ""; }
+
+function filtra() {
+  const q = norm($("cerca").value), esito = $("f-esito").value, anno = $("f-anno").value, prop = $("f-prop").value;
+  return tutte.filter(m => {
+    if (esito && m.esito !== esito) return false;
+    if (anno && String(m.anno) !== anno) return false;
+    if (prop && nomeProponente(m) !== prop) return false;
+    if (q) {
+      const testo = norm([m.codice, nomeProponente(m), m.oggetto, m.titolo, m.stato_attuale, m.assessore_competente].join(" "));
+      return q.split(/\s+/).every(parola => testo.includes(parola));
+    }
+    return true;
+  });
+}
+
+function disegna() {
+  const lista = $("lista"), risultati = filtra();
+  lista.replaceChildren();
+  $("conteggio").textContent = risultati.length + (risultati.length === 1 ? " mozione" : " mozioni");
+  if (!risultati.length) { lista.appendChild(elemento("div", "Nessuna mozione corrisponde ai filtri.", "empty")); return; }
+
+  risultati.forEach(m => {
+    const box = elemento("article", undefined, "item");
+
+    const top = elemento("div", undefined, "top");
+    top.appendChild(elemento("span", "Mozione n. " + m.codice, "code"));
+    top.appendChild(elemento("span", m.esito || "Non disponibile", "badge " + classeEsito(m.esito)));
+    if (m.data_presentazione) top.appendChild(elemento("span", "presentata il " + dataIt(m.data_presentazione)));
+    box.appendChild(top);
+
+    box.appendChild(elemento("div", m.oggetto || m.titolo || "(senza titolo)", "title"));
+
+    const meta = [];
+    if (nomeProponente(m)) meta.push("Proponente: " + nomeProponente(m));
+    if (m.assessore_competente) meta.push("Assessore competente: " + m.assessore_competente);
+    if (m.stato_attuale) meta.push("Stato: " + m.stato_attuale + (m.data_ultimo_aggiornamento ? " (" + dataIt(m.data_ultimo_aggiornamento) + ")" : ""));
+    if (meta.length) box.appendChild(elemento("div", meta.join(" · "), "meta"));
+
+    if (m.fasi && m.fasi.length > 1) {
+      const d = elemento("details"); d.appendChild(elemento("summary", "Iter (" + m.fasi.length + " fasi)"));
+      const ol = elemento("ol", undefined, "fasi");
+      m.fasi.forEach(f => ol.appendChild(elemento("li", f.fase + (f.data ? " – " + dataIt(f.data) : ""))));
+      d.appendChild(ol); box.appendChild(d);
+    }
+
+    const links = elemento("div", undefined, "links");
+    [["Testo (IT)", m.pdf_it], ["Text (DE)", m.pdf_de]].forEach(([etichetta, url]) => {
+      const sicuro = urlSicuro(url);
+      if (sicuro) { const a = elemento("a", etichetta); a.href = sicuro; a.rel = "noopener"; a.target = "_blank"; links.appendChild(a); }
+    });
+    if (links.children.length) box.appendChild(links);
+
+    lista.appendChild(box);
+  });
+}
+
+async function avvia() {
+  try {
+    const risposta = await fetch("mozioni.json", { cache: "no-store" });
+    if (!risposta.ok) throw new Error("HTTP " + risposta.status);
+    const dati = await risposta.json();
+    tutte = dati.mozioni || [];
+    riempiSelect($("f-esito"), tutte.map(m => m.esito));
+    riempiSelect($("f-anno"), tutte.map(m => m.anno));
+    riempiSelect($("f-prop"), tutte.map(nomeProponente));
+    if (dati.generato_il) $("aggiornamento").textContent = "Dati raccolti il " + new Date(dati.generato_il).toLocaleString("it-IT", { dateStyle: "long", timeStyle: "short", timeZone: "Europe/Rome" }) + ".";
+    ["cerca", "f-esito", "f-anno", "f-prop"].forEach(id => $(id).addEventListener("input", disegna));
+    disegna();
+  } catch (e) {
+    $("lista").replaceChildren(elemento("div", "Dati non ancora disponibili. Se hai appena creato il sito, lancia il workflow \"Aggiorna mozioni\" dalla scheda Actions di GitHub.", "error"));
+    $("conteggio").textContent = "";
+  }
+}
+avvia();
+</script>
+</body>
+</html>
